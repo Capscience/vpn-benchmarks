@@ -1,0 +1,218 @@
+#!/usr/bin/python3
+"""VPN protocol benchmark orchestrator.
+
+Topology:
+  Server1 (iperf sender) -> Server3 (router/VPN endpoint)
+  ~~tunnel~~
+  Server4 (router/VPN endpoint) -> Server2 (iperf receiver)
+
+Measurements taken simultaneously:
+  - Servers 1 & 2: iperf3 (sender/receiver)
+  - Servers 3 & 4: ipmitool (power), mpstat (CPU),
+    tcpdump (traffic capture)
+"""
+import argparse
+import datetime
+import logging
+import signal
+import sys
+import types
+from pathlib import Path
+
+from orchestration.benchmark import Benchmark
+from orchestration.params import Params
+from orchestration.server import Router, Server
+
+# ---------------------------------------------------------------------------
+# Logging setup
+# ---------------------------------------------------------------------------
+
+log = logging.getLogger("benchmark")
+
+
+# ---------------------------------------------------------------------------
+# Graceful shutdown
+# ---------------------------------------------------------------------------
+
+
+def _sigint_handler(
+    _sig: int,
+    _frame: types.FrameType | None,
+) -> None:
+    log.warning("Interrupted — shutting down all measurements")
+    if current_benchmark is not None:
+        current_benchmark.terminate_all()
+        current_benchmark.cleanup_protocol()
+    log.warning("Cleanup done")
+    sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# Main orchestration
+# ---------------------------------------------------------------------------
+
+HOSTS: list[Server | Router] = [
+    Server(
+        "client1",
+        "foo-host-01.foobar.fi",
+        "2a00:1190:c02d:f20::16/64",
+        "manage",
+        "root",
+        "iperf_sender",
+        logging.getLogger("foo-host-01.foobar.fi"),
+        {},
+    ),
+    Server(
+        "client2",
+        "foo-host-02.foobar.fi",
+        "2a00:1190:c02d:f20::17/64",
+        "manage",
+        "root",
+        "iperf_receiver",
+        logging.getLogger("foo-host-02.foobar.fi"),
+        {},
+    ),
+    Router(
+        "router1",
+        "vpn-test-01.foobar.fi",
+        "2a00:1190:c02d:f20::8/64",
+        "eno1.1",
+        "root",
+        "router",
+        logging.getLogger("vpn-test-01.foobar.fi"),
+        {},
+        "enp2s0f1",
+        "fd0a:9f7d:feaa::1/64",
+        "fd0a:9f7d:feac::1/64",
+    ),
+    Router(
+        "router2",
+        "vpn-test-02.foobar.fi",
+        "2a00:1190:c02d:f20::9/64",
+        "eno2.1",
+        "root",
+        "router",
+        logging.getLogger("vpn-test-02.foobar.fi"),
+        {},
+        "enp2s0f1",
+        "fd0a:9f7d:feaa::2/64",
+        "fd0a:9f7d:feac::1000/64",
+    ),
+]
+
+BENCHMARKS: list[Benchmark] = [
+    Benchmark(
+        params=Params(
+            port=5201,
+            duration=60,
+            streams=4,
+            interval=1,
+            repetitions=1,
+            mtu=1500,
+            gro=True,
+            two_way=False,
+            protocols=[
+                "control",
+                "ipsec",
+                "ipsec+offload",
+                "ipsec+iptfs",
+                "ipsec+iptfs+offload",
+            ],
+        ),
+        servers=HOSTS,
+        log=log,
+    ),
+    Benchmark(
+        params=Params(
+            port=5201,
+            duration=60,
+            streams=4,
+            interval=1,
+            repetitions=1,
+            mtu=1500,
+            gro=True,
+            two_way=True,
+            protocols=[
+                "control",
+                "ipsec",
+                "ipsec+offload",
+                "ipsec+iptfs",
+                "ipsec+iptfs+offload",
+            ],
+        ),
+        servers=HOSTS,
+        log=log,
+    ),
+]
+
+current_benchmark: Benchmark | None = None
+
+
+def run_experiment(out_dir: Path) -> None:
+    """Run the whole experiment."""
+    signal.signal(signal.SIGINT, _sigint_handler)
+    global current_benchmark  # noqa: PLW0603
+    for benchmark in BENCHMARKS:
+        current_benchmark = benchmark
+        try:
+            benchmark.run(out_dir)
+        except Exception:
+            log.critical("An error occurred")
+            # Stop all measurements and benchmarks
+            current_benchmark.terminate_all()
+            # Stop current VPN
+            current_benchmark.cleanup_protocol()
+            log.warning("Cleanup done")
+            raise
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
+
+def get_arguments() -> argparse.Namespace:
+    """Parse and return arguments."""
+    parser = argparse.ArgumentParser(
+        description="VPN benchmark orchestrator",
+    )
+    _default_dir = "results_" + datetime.datetime.now(
+        tz=datetime.timezone.utc,
+    ).strftime("%Y%m%d_%H%M%S")
+    parser.add_argument(
+        "--out-dir",
+        default=_default_dir,
+        help=(
+            "Directory to store all result files "
+            "(default: results_YYYYMMDD_HHMMSS)"
+        ),
+    )
+    parser.add_argument(
+        "--log-level",
+        default="INFO",
+        help="Set log level (default: INFO)",
+        choices=["INFO", "DEBUG"],
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    """Run the program."""
+    args = get_arguments()
+    match args.log_level:
+        case "DEBUG":
+            level = logging.DEBUG
+        case _:
+            level = logging.INFO
+
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s  %(levelname)-7s  %(name)s  %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+    run_experiment(Path(args.out_dir))
+
+
+if __name__ == "__main__":
+    main()

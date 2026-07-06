@@ -1,0 +1,60 @@
+#!/usr/bin/python3
+"""Analyze VPN benchmark output."""
+
+import argparse
+import logging
+from pathlib import Path
+
+from analysis.benchmark_results import BenchmarkResults
+
+log = logging.getLogger("analyze")
+
+
+def get_arguments() -> argparse.Namespace:
+    """Parse and return arguments."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("directory")
+    parser.add_argument(
+        "--action",
+        default="summary",
+        choices=["summary", "detailed"],
+    )
+    parser.add_argument(
+        "--log-level",
+        default="INFO",
+        help="Set log level (default: INFO)",
+        choices=["INFO", "DEBUG", "WARNING", "ERROR", "CRITICAL"],
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    """Run the program."""
+    args = get_arguments()
+    match args.log_level:
+        case "DEBUG":
+            level = logging.DEBUG
+        case "WARNING":
+            level = logging.WARNING
+        case "ERROR":
+            level = logging.ERROR
+        case "CRITICAL":
+            level = logging.CRITICAL
+        case _:
+            level = logging.INFO
+
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s  %(levelname)-7s  %(name)s  %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    results = BenchmarkResults(Path(args.directory))
+    match args.action:
+        case "detailed":
+            results.detailed_summary()
+        case _:
+            results.print_summary()
+
+
+if __name__ == "__main__":
+    main()

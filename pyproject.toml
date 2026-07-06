@@ -1,0 +1,12 @@
+[project]
+name = "vpn-benchmark"
+version = "0.1.0"
+description = "VPN benchmark orchestrator script"
+dependencies = []
+
+[tool.ruff]
+lint.select = ["ALL"]
+lint.ignore = ["ANN", "DTZ"]
+lint.fixable = ["ALL"]
+lint.unfixable = ["E711", "E712"]
+line-length = 79
