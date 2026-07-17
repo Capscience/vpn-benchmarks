@@ -1,8 +1,11 @@
 """Analysis of a single benchmark run."""
 
+import numpy
+
 import json
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -37,7 +40,9 @@ class RunStats:
     """Statistics from a single benchmark run."""
 
     speed: float = 0
+    speed2: float = 0
     data: float = 0
+    data2: float = 0
     time: float = 0
     r1_power_avg: float = 0
     r1_cpu_avg: float = 0
@@ -48,7 +53,9 @@ class RunStats:
         """Add two objects for calculating average."""
         return RunStats(
             self.speed + other.speed,
+            self.speed2 + other.speed2,
             self.data + other.data,
+            self.data2 + other.data2,
             self.time + other.time,
             self.r1_power_avg + other.r1_power_avg,
             self.r1_cpu_avg + other.r1_cpu_avg,
@@ -60,7 +67,9 @@ class RunStats:
         """Divide by int for calculating average."""
         return RunStats(
             self.speed / other,
+            self.speed2 / other,
             self.data / other,
+            self.data2 / other,
             self.time / other,
             self.r1_power_avg / other,
             self.r1_cpu_avg / other,
@@ -70,9 +79,22 @@ class RunStats:
 
     def __str__(self) -> str:
         """Get nicely formatted string for the stats."""
+        two_way_speed = (
+            f"/ {gigaify(self.speed2):.02f} Gbit/s "
+            f"({gigaify((self.speed + self.speed2) / 2):.02f} Gbit/s average) "
+            if self.speed2
+            else ""
+        )
+        two_way_data = (
+            f"/ {gigaify(self.data2):.02f} GB "
+            f"({gigaify(self.data + self.data2):.02f} GB total) "
+            if self.data2
+            else ""
+        )
         return (
-            f"{gigaify(self.speed):.02f} Gbit/s "
-            f"({gigaify(self.data):.02f} GB in {self.time:.02f} seconds)\n"
+            f"{gigaify(self.speed):.02f} Gbit/s {two_way_speed}\n"
+            f"{gigaify(self.data):.02f} GB {two_way_data} "
+            f"in {self.time:.02f} seconds)\n"
             f"Router 1: {self.r1_cpu_avg:.1f}% CPU "
             f"at {self.r1_power_avg:.1f} W\n"
             f"Router 2: {self.r2_cpu_avg:.1f}% CPU "
@@ -96,6 +118,13 @@ class BenchmarkRunResults:
         self.iperf_servers = self.parse_iperf(
             "client1_iperf_server.json",
             "client2_iperf_server.json",
+        )
+        # Start and end times for trimming measurements
+        self.start = datetime.fromtimestamp(
+            self.iperf_clients[0]["start"]["timestamp"]["timesecs"],
+        ).astimezone(UTC)
+        self.end = self.start + timedelta(
+            seconds=self.iperf_clients[0]["end"]["sum_received"]["seconds"],
         )
         self.router1_cpu = self.parse_cpu("router1_cpu.json")
         self.router2_cpu = self.parse_cpu("router2_cpu.json")
@@ -140,38 +169,30 @@ class BenchmarkRunResults:
     def stats(self) -> RunStats:
         """Get run statistics."""
         return RunStats(
-            self.speed(),
-            self.data(),
-            self.time(),
-            self.average_power(1),
-            self.average_cpu_percentage(1),
-            self.average_power(2),
-            self.average_cpu_percentage(2),
+            speed=self.speed(),
+            speed2=self.speed(1),
+            data=self.data(),
+            data2=self.data(1),
+            time=self.time(),
+            r1_power_avg=self.average_power(1),
+            r1_cpu_avg=self.average_cpu_percentage(1),
+            r2_power_avg=self.average_power(2),
+            r2_cpu_avg=self.average_cpu_percentage(2),
         )
 
-    def speed(self) -> float:
+    def speed(self, index: Literal[0, 1] = 0) -> float:
         """Get run data transmit speed."""
-        if self.params["two_way"] == "True":
-            return (
-                sum(
-                    data["end"]["sum_received"]["bits_per_second"]
-                    for data in self.iperf_clients
-                )
-                / 2
-            )
-        return self.iperf_clients[0]["end"]["sum_received"]["bits_per_second"]
+        if index == 1 and self.params["two_way"] == "False":
+            return 0.0
+        return self.iperf_clients[index]["end"]["sum_received"][
+            "bits_per_second"
+        ]
 
-    def data(self) -> float:
+    def data(self, index: Literal[0, 1] = 0) -> float:
         """Get run transmitted data."""
-        if self.params["two_way"] == "True":
-            return (
-                sum(
-                    data["end"]["sum_received"]["bytes"]
-                    for data in self.iperf_clients
-                )
-                / 2
-            )
-        return self.iperf_clients[0]["end"]["sum_received"]["bytes"]
+        if index == 1 and self.params["two_way"] == "False":
+            return 0.0
+        return self.iperf_clients[index]["end"]["sum_received"]["bytes"]
 
     def time(self) -> float:
         """Get run duration."""
@@ -216,7 +237,14 @@ class BenchmarkRunResults:
         """
         with (self.result_dir / filename).open() as file:
             data = json.load(file)
-        return data["sysstat"]["hosts"][0]["statistics"]
+        date = data["sysstat"]["hosts"][0].get("date", "")
+        return [
+            measurement
+            for measurement in data["sysstat"]["hosts"][0]["statistics"]
+            if self.start - timedelta(seconds=1)
+            <= _parse_mpstat_datetime(measurement["timestamp"], date)
+            <= self.end + timedelta(seconds=1)
+        ]
 
     def parse_power(self, filename: str) -> list[dict]:
         """Parse and return power statistics from filename.
@@ -241,8 +269,19 @@ class BenchmarkRunResults:
                     (self.result_dir / filename).name,
                 )
                 continue
-            ts, reading, _ = split
-            power_statistics.append({"timestamp": ts, "reading": int(reading)})
+            ts_string, reading, _ = split
+            ts = datetime.fromisoformat(ts_string)
+            if (
+                self.start - timedelta(seconds=1)
+                <= ts
+                <= self.end + timedelta(seconds=1)
+            ):
+                power_statistics.append(
+                    {
+                        "timestamp": ts,
+                        "reading": int(reading),
+                    },
+                )
         return power_statistics
 
     def parse_iperf(self, *filenames: str) -> list[dict]:
@@ -256,9 +295,15 @@ class BenchmarkRunResults:
                     output.append(json.load(file))
         return output
 
-    def average_cpu_percentage(self, router_number: Literal[1, 2]) -> float:
+    def average_cpu_percentage(self, router_number: Literal[1, 2] | None) -> float:
         """Calculate average CPU utilization for a router."""
-        stats = self.router1_cpu if router_number == 1 else self.router2_cpu
+        match router_number:
+            case 1:
+                stats = self.router1_cpu
+            case 2:
+                stats = self.router2_cpu
+            case _:
+                stats = self.router1_cpu + self.router2_cpu
         utilization_values = []
         for row in stats:
             cpu_load_all = row["cpu-load"][0]
@@ -267,11 +312,31 @@ class BenchmarkRunResults:
                 self.log.critical("First row in cpu-loads was not 'all'!")
                 raise ValueError
             utilization_values.append(100 - cpu_load_all["idle"])
-        return sum(utilization_values) / len(utilization_values)
+        return numpy.mean(utilization_values)
 
-    def average_power(self, router_number: Literal[1, 2]) -> float:
+    def average_power(self, router_number: Literal[1, 2] | None) -> float:
         """Calculate average power consumption for a router."""
-        stats = (
-            self.router1_power if router_number == 1 else self.router2_power
-        )
-        return sum(row["reading"] for row in stats) / len(stats)
+        match router_number:
+            case None:
+                return numpy.mean(
+                    [
+                        row["reading"]
+                        for row in self.router1_power + self.router2_power
+                    ],
+                )
+            case 1:
+                return numpy.mean(
+                    [row["reading"] for row in self.router1_power],
+                )
+            case 2:
+                return numpy.mean(
+                    [row["reading"] for row in self.router2_power],
+                )
+
+
+def _parse_mpstat_datetime(timestamp: str, date: str) -> datetime:
+    """Parse one mpstat entry's timestamp into a `datetime`."""
+    return datetime.strptime(
+        f"{date} {timestamp}",
+        "%m/%d/%Y %I:%M:%S %p",
+    ).astimezone(UTC)

@@ -20,6 +20,7 @@ class Benchmark:
         params: Params,
         servers: list[Server | Router],
         log: Logger,
+        dump: bool,
     ) -> None:
         """Set benchmark parameters."""
         self.params: Params = params
@@ -29,6 +30,7 @@ class Benchmark:
         ]
         self.protocol: Protocol | None = None
         self.log: Logger = log
+        self.dump: bool = dump
 
     def run_threaded(
         self,
@@ -105,6 +107,8 @@ class Benchmark:
                 [router.cleanup_protocol for router in self.routers],
                 (self.protocol,),
             )
+            if self.protocol in ["ipsec+route", "ipsec+route+offload"]:
+                self.init_servers()  # Routes need to be fixed
             time.sleep(2)  # give time for protocol to deactivate
         self.protocol = None
 
@@ -156,7 +160,7 @@ class Benchmark:
 
         self.run_threaded(
             [server.start_measurements for server in self.servers],
-            (self.params, self.out_dir),
+            (self.params, self.out_dir, self.dump),
         )
 
         # Brief pause to let tcpdump initialise before traffic flows
@@ -211,19 +215,20 @@ class Benchmark:
         self.log.info("=== Phase 4: stopping measurements ===")
         self.terminate_all()
 
-        # ------------------------------------------------------------------
-        # Phase 5: collect pcap files
-        # ------------------------------------------------------------------
-        self.log.info("=== Phase 5: collecting pcap files ===")
-        self.run_threaded(
-            [server.collect_pcap for server in self.servers],
-            (self.out_dir,),
-        )
+        if self.dump:
+            # -----------------------------------------------------------------
+            # Phase 5: collect pcap files
+            # -----------------------------------------------------------------
+            self.log.info("=== Phase 5: collecting pcap files ===")
+            self.run_threaded(
+                [server.collect_pcap for server in self.servers],
+                (self.out_dir,),
+            )
 
-        # Failed pcap collections raise in their own thread, check the pcaps
-        # and raise if any file is missing
-        for server in self.servers:
-            server.check_pcap(self.out_dir)
+            # Failed pcap collections raise in their own thread, check the
+            # pcaps and raise if any file is missing
+            for server in self.servers:
+                server.check_pcap(self.out_dir)
 
         self.log.info(
             "=== Benchmark complete. Results in: %s ===",
@@ -237,7 +242,10 @@ class Benchmark:
                 match ptype:
                     case "iperf_receiver" | "iperf_sender":
                         server.terminate_remote("iperf3")
-                    case "tcpdump" | "mpstat":
+                    case "tcpdump":
+                        if self.dump:
+                            server.terminate_remote(ptype)
+                    case "mpstat":
                         server.terminate_remote(ptype)
                     case _:
                         pass

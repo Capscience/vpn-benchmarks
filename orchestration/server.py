@@ -184,9 +184,10 @@ class Server:
         if not local.exists():
             raise FileNotFoundError
 
-    def start_measurements(self, params: Params, out_dir: Path) -> None:
+    def start_measurements(self, params: Params, out_dir: Path, dump: bool) -> None:
         """Start all measurements based on role."""
-        self.start_tcpdump()
+        if dump:
+            self.start_tcpdump()
         if self.role == "router":
             self.start_ipmitool(params, out_dir)
             self.start_mpstat(params, out_dir)
@@ -274,43 +275,47 @@ class Router(Server):
         match protocol:
             case "control":
                 pass
-            case "ipsec":
-                self._oneshot_remote("ipsec start").check_returncode()
-                self._oneshot_remote("ipsec start ipsec").check_returncode()
-            case "ipsec+offload":
-                self._oneshot_remote(
-                    "modprobe esp6_offload",
-                ).check_returncode()
-                self._oneshot_remote("ipsec start").check_returncode()
-                self._oneshot_remote("ipsec start ipsec").check_returncode()
-            case "ipsec+iptfs":
-                self._oneshot_remote("ipsec start").check_returncode()
-                self._oneshot_remote("ipsec start iptfs").check_returncode()
-            case "ipsec+iptfs+offload":
-                self._oneshot_remote(
-                    "modprobe esp6_offload",
-                ).check_returncode()
-                self._oneshot_remote("ipsec start").check_returncode()
-                self._oneshot_remote("ipsec start iptfs").check_returncode()
             case "wireguard":
                 self._oneshot_remote("wg-quick up wg0").check_returncode()
             case "openvpn":
                 self._oneshot_remote("start_ovpn").check_returncode()
+            case ipsec if ipsec.startswith("ipsec"):
+                # Start IKEv2 daemon
+                self._oneshot_remote("ipsec start").check_returncode()
+                # Enable offloading if wanted
+                if ipsec.endswith("offload"):
+                    self._oneshot_remote(
+                        "modprobe esp6_offload",
+                    ).check_returncode()
+
+                # Start the correct tunnel
+                match protocol.split("+"):
+                    case ["ipsec"] | ["ipsec", "offload"]:
+                        self._oneshot_remote("ipsec start ipsec")
+                    case ["ipsec", connection] | [
+                        "ipsec",
+                        connection,
+                        "offload",
+                    ]:
+                        self._oneshot_remote(f"ipsec start {connection}")
+                    case _:
+                        msg = "Invalid ipsec variant!"
+                        raise ValueError(msg)
+            case _:
+                msg = "Invalid protocol given!"
+                raise ValueError(msg)
 
     def cleanup_protocol(self, protocol: Protocol) -> None:
         """Cleanup the specified protocol."""
         match protocol:
             case "control":
                 pass
-            case "ipsec":
+            case ipsec if ipsec.startswith("ipsec"):
                 self._oneshot_remote("ipsec stop").check_returncode()
-            case "ipsec+offload" | "ipsec+iptfs+offload":
-                self._oneshot_remote("ipsec stop").check_returncode()
-                self._oneshot_remote(
-                    "modprobe -r esp6_offload",
-                ).check_returncode()
-            case "ipsec+iptfs":
-                self._oneshot_remote("ipsec stop").check_returncode()
+                if protocol.endswith("offload"):
+                    self._oneshot_remote(
+                        "modprobe -r esp6_offload",
+                    ).check_returncode()
             case "wireguard":
                 self._oneshot_remote("wg-quick down wg0").check_returncode()
             case "openvpn":

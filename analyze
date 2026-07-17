@@ -17,7 +17,7 @@ def get_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--action",
         default="summary",
-        choices=["summary", "detailed"],
+        choices=["summary", "detailed", "plot_cpu", "plot_speed"],
     )
     parser.add_argument(
         "--log-level",
@@ -52,6 +52,10 @@ def main() -> None:
     match args.action:
         case "detailed":
             results.detailed_summary()
+        case "plot_cpu":
+            results.show_cpu_plots()
+        case "plot_speed":
+            results.show_speed_plots()
         case _:
             results.print_summary()
 

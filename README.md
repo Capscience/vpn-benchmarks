@@ -35,3 +35,9 @@ I found this out by chance when investigating inconsistent PCAP sizes.
 
 - Most of the time the 2-way average is about half of 1-way result
 - Sometimes the tunnels end up on different cores, and the speed almost doubles
+
+- RSS hashes the flow to different CPU cores, might be the reason for the 2-way stuff
+- Test routing based stuff with IPsec
+- Test per-CPU-SA:s
+- FreeBSD tests?
+- Flame graph for visualization

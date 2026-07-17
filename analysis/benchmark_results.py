@@ -3,8 +3,10 @@
 import logging
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 
+from analysis.plot import plot_mpstat_utilization, plot_speed_comparison
 from analysis.run_results import BenchmarkRunResults
 
 
@@ -43,11 +45,11 @@ class BenchmarkResults:
             )
             raise ValueError(error_message)
 
-    def print_summary(self) -> None:
-        """Print the summary of each protocol in benchmark."""
-        param_grouped_runs: dict[
-            str, dict[str, list[BenchmarkRunResults]],
-        ] = {}
+    def group_runs_by_params(
+        self,
+    ) -> dict[str, dict[str, list[BenchmarkRunResults]]]:
+        """Group the runs based on parameters."""
+        param_grouped_runs = {}
         for run in self.runs:
             # Strip `-run=[0-9]+` from run directory name
             params, protocol, _ = run.result_dir.name.rsplit("-", maxsplit=2)
@@ -58,6 +60,11 @@ class BenchmarkResults:
                     param_grouped_runs[params][protocol] = [run]
             else:
                 param_grouped_runs[params] = {protocol: [run]}
+        return param_grouped_runs
+
+    def print_summary(self) -> None:
+        """Print the summary of each protocol in benchmark."""
+        param_grouped_runs = self.group_runs_by_params()
 
         print("Summary:")  # noqa: T201
         print()  # noqa: T201
@@ -71,9 +78,29 @@ class BenchmarkResults:
                 else:
                     print(f"{protocol} stats:")  # noqa: T201
                 print(stats)  # noqa: T201
+                print("Speed standbard deviation:")  # noqa: T201
 
     def detailed_summary(self) -> None:
         """Print the summary of each benchmark run."""
         for run in self.runs:
             print(f"{run.params['protocol']} run {run.params['run']}")  # noqa: T201
             print(run.stats())  # noqa: T201
+            print(f"Average power: {run.average_power(None):.02f} W")  # noqa: T201
+            print(f"Average CPU: {run.average_cpu_percentage(None):.02f} %")  # noqa: T201
+
+    def show_cpu_plots(self) -> None:
+        """Show CPU plot for each run."""
+        for run in self.runs:
+            plot_mpstat_utilization(
+                run.router1_cpu,
+                run.router2_cpu,
+                title=run.result_dir.name,
+            ).show()
+        plt.show(block=True)
+
+    def show_speed_plots(self) -> None:
+        """Show transfer speed plot for each parameter group."""
+        param_grouped_runs = self.group_runs_by_params()
+        for params, protocol_runs in param_grouped_runs.items():
+            plot_speed_comparison(protocol_runs, params).show()
+        plt.show(block=True)

@@ -11,6 +11,7 @@ Measurements taken simultaneously:
   - Servers 3 & 4: ipmitool (power), mpstat (CPU),
     tcpdump (traffic capture)
 """
+
 import argparse
 import datetime
 import logging
@@ -104,7 +105,7 @@ BENCHMARKS: list[Benchmark] = [
     Benchmark(
         params=Params(
             port=5201,
-            duration=60,
+            duration=10,
             streams=4,
             interval=1,
             repetitions=1,
@@ -112,36 +113,22 @@ BENCHMARKS: list[Benchmark] = [
             gro=True,
             two_way=False,
             protocols=[
-                "control",
-                "ipsec",
-                "ipsec+offload",
-                "ipsec+iptfs",
-                "ipsec+iptfs+offload",
+                # "control",
+                # "ipsec",
+                # "ipsec+offload",
+                "ipsec+pcpu",
+                "ipsec+pcpu+offload",
+                # "ipsec+route",
+                # "ipsec+route+offload",
+                # "ipsec+iptfs",
+                # "ipsec+iptfs+offload",
+                # "wireguard",
+                # "openvpn",
             ],
         ),
         servers=HOSTS,
         log=log,
-    ),
-    Benchmark(
-        params=Params(
-            port=5201,
-            duration=60,
-            streams=4,
-            interval=1,
-            repetitions=1,
-            mtu=1500,
-            gro=True,
-            two_way=True,
-            protocols=[
-                "control",
-                "ipsec",
-                "ipsec+offload",
-                "ipsec+iptfs",
-                "ipsec+iptfs+offload",
-            ],
-        ),
-        servers=HOSTS,
-        log=log,
+        dump=False,
     ),
 ]
 
